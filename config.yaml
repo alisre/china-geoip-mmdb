@@ -55,6 +55,14 @@ asn_fix:
 output:
   file: ./output/China-City-ASN.mmdb
 
+# Adds "adcode" and "location" {latitude, longitude, accuracy_radius} for the
+# most specific matching level (district > city > province) from AreaCity
+# ok_geo.csv (xiangyuecn/AreaCity-JsSpider-StatsGov, MIT). Coordinates are
+# converted from GCJ-02 to WGS-84; accuracy_radius (km) is the radius of a
+# circle with the division's area. .7z is read directly. "" disables it.
+geo:
+  areas: ./data/ok_geo.csv.7z
+
 # Writes a "cloud" field for ranges published by cloud/IDC providers
 # (axpwx/IP-Data provider/*, metowolf/iplist data/isp/*). Independent of ASN:
 # 114.116.220.42 keeps BGP origin AS23724 and gets cloud=华为云.

@@ -57,6 +57,7 @@ jobs:
             echo
             echo "Sources: ip2region-xdb (GeoCN), iptoasn.com (BGP origin ASN), APNIC delegated stats,"
             echo "gaoyifan/china-operator-ip, metowolf/iplist, axpwx/IP-Data, missuo/ASN-China,"
+            echo "xiangyuecn/AreaCity-JsSpider-StatsGov (adcode + location, MIT),"
             echo "GeoLite2-ASN by MaxMind (https://www.maxmind.com), IP to ASN Lite by DB-IP (https://db-ip.com, CC BY 4.0)."
           } > notes.md
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

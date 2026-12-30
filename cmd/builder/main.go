@@ -18,6 +18,7 @@ import (
 
 	"china-geoip-mmdb/internal/asn"
 	"china-geoip-mmdb/internal/config"
+	"china-geoip-mmdb/internal/geo"
 	"china-geoip-mmdb/internal/merge"
 	"china-geoip-mmdb/internal/source"
 	"china-geoip-mmdb/internal/validate"
@@ -86,6 +87,13 @@ func run(cfgPath string) error {
 	if err != nil {
 		return err
 	}
+	var gaz *geo.Gazetteer
+	if cfg.Geo.Areas != "" {
+		if gaz, err = geo.Load(cfg.Geo.Areas); err != nil {
+			return fmt.Errorf("geo: %w", err)
+		}
+		slog.Info("geo areas loaded", "path", cfg.Geo.Areas, "areas", gaz.Len())
+	}
 
 	mopt := merge.Options{PreserveCityWithoutASN: cfg.Build.PreserveCityWithoutASN}
 	var out4, out6 []merge.Record
@@ -144,9 +152,14 @@ func run(cfgPath string) error {
 		RecordSize:              cfg.Build.RecordSize,
 		IncludeReservedNetworks: cfg.Build.IncludeReservedNetworks,
 		SkipReserved:            cfg.Build.SkipInvalidRecords,
+		Geo:                     gaz,
 	})
 	if err != nil {
 		return err
+	}
+	if gaz != nil {
+		logGeo("ipv4", out4, gaz)
+		logGeo("ipv6", out6, gaz)
 	}
 	slog.Info("building mmdb tree", "ipv4_ranges", len(out4), "ipv6_ranges", len(out6))
 	if out4, err = b.Insert(out4); err != nil {
@@ -167,6 +180,7 @@ func run(cfgPath string) error {
 		CountryCode:  cfg.Filter.CountryCode,
 		SampleSize:   cfg.Validate.SampleSize,
 		Checks:       cfg.Validate.Checks,
+		Geo:          gaz,
 	})
 	if err != nil {
 		os.Remove(tmp)
@@ -188,6 +202,9 @@ func run(cfgPath string) error {
 
 func checkInputs(cfg config.Config) error {
 	paths := append([]string{cfg.Source.ASN}, cfg.ASNFix.Paths()...)
+	if cfg.Geo.Areas != "" {
+		paths = append(paths, cfg.Geo.Areas)
+	}
 	for _, t := range cfg.Cloud {
 		paths = append(paths, t.Files...)
 	}
@@ -345,6 +362,33 @@ func logMerge(fam string, st merge.Stats) {
 		"asn_coverage_by_range", fmt.Sprintf("%.2f%%", st.RangeCoverage()),
 		"asn_coverage_by_addr", fmt.Sprintf("%.2f%%", st.AddrCoverage()),
 		"total_addrs", st.TotalAddrs.String())
+}
+
+// logGeo reports the level each output range's location resolves to, by
+// range count and by address count.
+func logGeo(fam string, recs []merge.Record, gaz *geo.Gazetteer) {
+	if len(recs) == 0 {
+		return
+	}
+	var ranges [len(geo.Levels)]int
+	var addrs [len(geo.Levels)]*big.Int
+	total := new(big.Int)
+	for i := range addrs {
+		addrs[i] = new(big.Int)
+	}
+	for _, r := range recs {
+		a, _ := gaz.Lookup(r.Province, r.City, r.District)
+		n := merge.AddrCount(r.Start, r.End)
+		ranges[a.Level]++
+		addrs[a.Level].Add(addrs[a.Level], n)
+		total.Add(total, n)
+	}
+	args := []any{"family", fam}
+	for _, l := range geo.Levels {
+		share, _ := new(big.Rat).SetFrac(new(big.Int).Mul(addrs[l], big.NewInt(100)), total).Float64()
+		args = append(args, l.String(), fmt.Sprintf("%d ranges / %.2f%% addrs", ranges[l], share))
+	}
+	slog.Info("geo precision", args...)
 }
 
 func runLookup(cfgPath, dbPath, ipStr string) error {

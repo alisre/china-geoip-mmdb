@@ -13,6 +13,7 @@ import (
 	"github.com/maxmind/mmdbwriter"
 	"github.com/maxmind/mmdbwriter/mmdbtype"
 
+	"china-geoip-mmdb/internal/geo"
 	"china-geoip-mmdb/internal/merge"
 )
 
@@ -26,6 +27,9 @@ type Options struct {
 	// failing the build.
 	SkipReserved bool
 	Description  string
+	// Geo, when set, adds adcode and location for the most specific
+	// province/city/district match.
+	Geo *geo.Gazetteer
 }
 
 type Stats struct {
@@ -156,6 +160,19 @@ func (b *Builder) value(r merge.Record) mmdbtype.Map {
 	}
 	if r.District != "" {
 		m["district"] = mmdbtype.String(r.District)
+	}
+	if b.opt.Geo != nil {
+		if a, ok := b.opt.Geo.Lookup(r.Province, r.City, r.District); ok {
+			m["adcode"] = mmdbtype.Uint32(a.Adcode)
+			loc := mmdbtype.Map{
+				"latitude":  mmdbtype.Float64(a.Lat),
+				"longitude": mmdbtype.Float64(a.Lon),
+			}
+			if a.RadiusKm > 0 {
+				loc["accuracy_radius"] = mmdbtype.Uint16(a.RadiusKm)
+			}
+			m["location"] = loc
+		}
 	}
 	if r.ISP != "" {
 		m["isp"] = mmdbtype.String(r.ISP)

@@ -71,7 +71,7 @@ func Merge(cities []source.CityRecord, asns []asn.Range, opt Options) ([]Record,
 
 	out := make([]Record, 0, len(cities))
 	emit := func(c source.CityRecord, start, end netip.Addr, a *asn.Range) {
-		n := addrCount(start, end)
+		n := AddrCount(start, end)
 		stats.TotalAddrs.Add(stats.TotalAddrs, n)
 		r := Record{Start: start, End: end, Province: c.Province, City: c.City, District: c.District, ISP: c.ISP}
 		if a != nil {
@@ -150,8 +150,8 @@ func minAddr(a, b netip.Addr) netip.Addr {
 	return b
 }
 
-// addrCount returns end-start+1 using 128-bit arithmetic for both families.
-func addrCount(start, end netip.Addr) *big.Int {
+// AddrCount returns end-start+1 using 128-bit arithmetic for both families.
+func AddrCount(start, end netip.Addr) *big.Int {
 	s, e := start.As16(), end.As16()
 	n := new(big.Int).Sub(new(big.Int).SetBytes(e[:]), new(big.Int).SetBytes(s[:]))
 	return n.Add(n, big.NewInt(1))

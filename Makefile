@@ -21,11 +21,12 @@ DBIP_PREV_URL   ?= https://download.db-ip.com/free/dbip-asn-lite-$(DBIP_PREV_MON
 ASN_NAMES_URL ?= $(GH_PROXY)https://raw.githubusercontent.com/missuo/ASN-China/main/ASN.China.list
 IPDATA_BASE   ?= $(GH_PROXY)https://raw.githubusercontent.com/axpwx/IP-Data/master/provider
 IPLIST_BASE   ?= https://metowolf.github.io/iplist/data/isp
+GEO_URL       ?= $(GH_PROXY)https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/latest/download/ok_geo.csv.7z
 IPDATA_PROVIDERS := huawei aliyun tencent baidu jdcloud ksyun ucloud aws azure all
 IPLIST_PROVIDERS := huawei aliyun tencent baidu ksyun ucloud bytedance
 CURL := curl -fL --retry 5 --retry-all-errors
 
-.PHONY: all build test download download-asn-fix download-providers run lookup verify clean
+.PHONY: all build test download download-asn-fix download-providers download-geo run lookup verify clean
 
 all: build
 
@@ -46,6 +47,7 @@ download:
 	mv -f $(DATA_DIR)/GeoLite2-ASN.mmdb.download $(DATA_DIR)/GeoLite2-ASN.mmdb
 	$(MAKE) download-asn-fix
 	$(MAKE) download-providers
+	$(MAKE) download-geo
 
 # Inputs of config.yaml asn_fix.
 download-asn-fix:
@@ -71,6 +73,12 @@ download-providers:
 	set -e; for p in $(IPLIST_PROVIDERS); do \
 		$(CURL) -o $(DATA_DIR)/providers/metowolf-$$p.txt.download $(IPLIST_BASE)/$$p.txt; done
 	for f in $(DATA_DIR)/providers/*.download; do mv -f "$$f" "$${f%.download}"; done
+
+# Input of config.yaml geo (AreaCity province/city/district centres + boundaries).
+download-geo:
+	@mkdir -p $(DATA_DIR)
+	$(CURL) -o $(DATA_DIR)/ok_geo.csv.7z.download $(GEO_URL)
+	mv -f $(DATA_DIR)/ok_geo.csv.7z.download $(DATA_DIR)/ok_geo.csv.7z
 
 run: build
 	./$(BIN) -config $(CONFIG)

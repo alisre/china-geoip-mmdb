@@ -10,6 +10,7 @@ import (
 	"github.com/oschwald/maxminddb-golang/v2"
 
 	"china-geoip-mmdb/internal/config"
+	"china-geoip-mmdb/internal/geo"
 	"china-geoip-mmdb/internal/merge"
 )
 
@@ -26,10 +27,16 @@ type LookupRecord struct {
 		Names map[string]string `maxminddb:"names" json:"names"`
 	} `maxminddb:"city" json:"city,omitempty"`
 	District string `maxminddb:"district" json:"district,omitempty"`
-	ISP      string `maxminddb:"isp" json:"isp,omitempty"`
-	Cloud    string `maxminddb:"cloud" json:"cloud,omitempty"`
-	ASN      uint32 `maxminddb:"autonomous_system_number" json:"autonomous_system_number,omitempty"`
-	ASNOrg   string `maxminddb:"autonomous_system_organization" json:"autonomous_system_organization,omitempty"`
+	Adcode   uint32 `maxminddb:"adcode" json:"adcode,omitempty"`
+	Location *struct {
+		Latitude       float64 `maxminddb:"latitude" json:"latitude"`
+		Longitude      float64 `maxminddb:"longitude" json:"longitude"`
+		AccuracyRadius uint16  `maxminddb:"accuracy_radius" json:"accuracy_radius,omitempty"`
+	} `maxminddb:"location" json:"location,omitempty"`
+	ISP    string `maxminddb:"isp" json:"isp,omitempty"`
+	Cloud  string `maxminddb:"cloud" json:"cloud,omitempty"`
+	ASN    uint32 `maxminddb:"autonomous_system_number" json:"autonomous_system_number,omitempty"`
+	ASNOrg string `maxminddb:"autonomous_system_organization" json:"autonomous_system_organization,omitempty"`
 }
 
 func (r LookupRecord) Province() string {
@@ -64,6 +71,9 @@ type Options struct {
 	CountryCode  string
 	SampleSize   int
 	Checks       []config.Check
+	// Geo, when set, is the gazetteer the writer used; sampled lookups must
+	// carry its adcode and location.
+	Geo *geo.Gazetteer
 }
 
 type Report struct {
@@ -102,7 +112,7 @@ func File(path string, v4, v6 []merge.Record, opt Options) (Report, error) {
 		for _, r := range sample(set, opt.SampleSize) {
 			for _, ip := range []netip.Addr{r.Start, r.End} {
 				rep.SampledLookups++
-				if err := expectRecord(db, ip, r, opt.CountryCode); err != nil {
+				if err := expectRecord(db, ip, r, opt.CountryCode, opt.Geo); err != nil {
 					fail("%v", err)
 				}
 			}
@@ -126,7 +136,7 @@ func File(path string, v4, v6 []merge.Record, opt Options) (Report, error) {
 	return rep, nil
 }
 
-func expectRecord(db *maxminddb.Reader, ip netip.Addr, want merge.Record, cc string) error {
+func expectRecord(db *maxminddb.Reader, ip netip.Addr, want merge.Record, cc string, gaz *geo.Gazetteer) error {
 	got, found, err := Lookup(db, ip)
 	if err != nil {
 		return fmt.Errorf("lookup %s: %w", ip, err)
@@ -154,6 +164,20 @@ func expectRecord(db *maxminddb.Reader, ip netip.Addr, want merge.Record, cc str
 		diffs = append(diffs, fmt.Sprintf("asn=%d want %d", got.ASN, wantASN))
 	}
 	cmp("asn_org", got.ASNOrg, want.ASNOrg)
+	if gaz != nil {
+		var wantGeo geo.Area
+		if a, ok := gaz.Lookup(want.Province, want.City, want.District); ok {
+			wantGeo = a
+		}
+		var gotGeo geo.Area
+		if l := got.Location; l != nil {
+			gotGeo = geo.Area{Lat: l.Latitude, Lon: l.Longitude, RadiusKm: l.AccuracyRadius}
+		}
+		gotGeo.Adcode, wantGeo.Level = got.Adcode, geo.None
+		if gotGeo != wantGeo {
+			diffs = append(diffs, fmt.Sprintf("geo=%+v want %+v", gotGeo, wantGeo))
+		}
+	}
 	if len(diffs) > 0 {
 		return fmt.Errorf("lookup %s: %v", ip, diffs)
 	}
@@ -191,6 +215,9 @@ func runCheck(db *maxminddb.Reader, ch config.Check, cc string) error {
 	cmp("isp", got.ISP, ch.ISP)
 	cmp("cloud", got.Cloud, ch.Cloud)
 	cmp("asn_org", got.ASNOrg, ch.ASNOrg)
+	if ch.Adcode != 0 && got.Adcode != ch.Adcode {
+		diffs = append(diffs, fmt.Sprintf("adcode=%d want %d", got.Adcode, ch.Adcode))
+	}
 	if ch.ASN != nil && got.ASN != *ch.ASN {
 		diffs = append(diffs, fmt.Sprintf("asn=%d want %d", got.ASN, *ch.ASN))
 	}

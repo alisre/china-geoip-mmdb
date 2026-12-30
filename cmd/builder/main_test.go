@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -201,6 +202,54 @@ cloud:
 		if rec.Cloud != want {
 			t.Errorf("%s: cloud=%q, want %q", ip, rec.Cloud, want)
 		}
+	}
+}
+
+func TestGeoLocation(t *testing.T) {
+	dir, cfgPath := setup(t, "    - {ip: 1.0.1.1, adcode: 350102}\n")
+	must(t, os.WriteFile(filepath.Join(dir, "data/ok_geo.csv"), []byte("id,pid,deep,name,ext_path,geo,polygon\n"+
+		`35,0,0,"福建省","福建省","119.296494 26.074508","118 25,120 25,120 27"`+"\n"+
+		`3501,35,1,"福州市","福建省 福州市","119.296494 26.074508","119 26,119.5 26,119.5 26.5"`+"\n"+
+		`350102,3501,2,"鼓楼区","福建省 福州市 鼓楼区","119.29929 26.082284","119.2 26,119.3 26,119.3 26.1"`+"\n"+
+		`44,0,0,"广东省","广东省","113.266887 23.133306","EMPTY"`+"\n"), 0o644))
+	cfg, err := os.ReadFile(cfgPath)
+	must(t, err)
+	must(t, os.WriteFile(cfgPath, append(cfg, "geo:\n  areas: ./data/ok_geo.csv\n"...), 0o644))
+	if err := run(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	db, err := maxminddb.Open(filepath.Join(dir, "output/China-City-ASN.mmdb"))
+	must(t, err)
+	defer db.Close()
+
+	tests := []struct {
+		ip     string
+		adcode uint32
+		radius uint16
+	}{
+		{"1.0.1.1", 350102, 5}, // district
+		{"1.0.9.1", 440000, 0}, // 广州市 unknown -> province, no boundary
+		{"36.0.0.1", 0, 0},     // 北京市 not in gazetteer
+		{"240e::1", 440000, 0}, // IPv6 gets the same fields
+	}
+	for _, tt := range tests {
+		rec, _, err := validate.Lookup(db, netip.MustParseAddr(tt.ip))
+		must(t, err)
+		if rec.Adcode != tt.adcode || (tt.adcode == 0) != (rec.Location == nil) {
+			t.Errorf("%s: adcode=%d location=%+v, want adcode %d", tt.ip, rec.Adcode, rec.Location, tt.adcode)
+			continue
+		}
+		if rec.Location != nil && rec.Location.AccuracyRadius != tt.radius {
+			t.Errorf("%s: accuracy_radius=%d, want %d", tt.ip, rec.Location.AccuracyRadius, tt.radius)
+		}
+	}
+	rec, _, err := validate.Lookup(db, netip.MustParseAddr("1.0.1.1"))
+	must(t, err)
+	// GCJ-02 input is shifted to WGS-84 by a few hundred metres.
+	l := rec.Location
+	dLat, dLon := math.Abs(l.Latitude-26.082284), math.Abs(l.Longitude-119.29929)
+	if dLat+dLon < 0.001 || dLat > 0.01 || dLon > 0.01 {
+		t.Errorf("location %+v is not the WGS-84 equivalent of GCJ-02 26.082284,119.29929", l)
 	}
 }
 

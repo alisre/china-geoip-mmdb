@@ -16,6 +16,7 @@ type Config struct {
 	Source   Source     `yaml:"source"`
 	ASNFix   ASNFix     `yaml:"asn_fix"`
 	Cloud    []CloudTag `yaml:"cloud"`
+	Geo      Geo        `yaml:"geo"`
 	Output   Output     `yaml:"output"`
 	Filter   Filter     `yaml:"filter"`
 	Build    Build      `yaml:"build"`
@@ -26,6 +27,13 @@ type Source struct {
 	IPv4 string `yaml:"ipv4"`
 	IPv6 string `yaml:"ipv6"`
 	ASN  string `yaml:"asn"`
+}
+
+// Geo adds adcode and location (WGS-84 centre + accuracy_radius) from the
+// AreaCity ok_geo.csv dataset. An empty Areas disables both fields.
+type Geo struct {
+	// Areas is ok_geo.csv or the released ok_geo.csv.7z.
+	Areas string `yaml:"areas"`
 }
 
 type Output struct {
@@ -119,8 +127,8 @@ type Validate struct {
 	Checks        []Check `yaml:"checks"`
 }
 
-// Check is a known-IP regression test. Empty string fields and a nil ASN are
-// not compared. Absent=true asserts that the IP is not in the database.
+// Check is a known-IP regression test. Empty string fields, a zero Adcode and
+// a nil ASN are not compared. Absent=true asserts that the IP is not in the database.
 type Check struct {
 	IP       string  `yaml:"ip"`
 	Absent   bool    `yaml:"absent"`
@@ -129,6 +137,7 @@ type Check struct {
 	District string  `yaml:"district"`
 	ISP      string  `yaml:"isp"`
 	Cloud    string  `yaml:"cloud"`
+	Adcode   uint32  `yaml:"adcode"`
 	ASN      *uint32 `yaml:"asn"`
 	ASNOrg   string  `yaml:"asn_org"`
 }
@@ -171,7 +180,7 @@ func Load(path string) (Config, error) {
 	}
 	base := filepath.Dir(path)
 	paths := []*string{&cfg.Source.IPv4, &cfg.Source.IPv6, &cfg.Source.ASN, &cfg.Output.File,
-		&cfg.ASNFix.FallbackMMDB, &cfg.ASNFix.Names, &cfg.ASNFix.Overrides}
+		&cfg.ASNFix.FallbackMMDB, &cfg.ASNFix.Names, &cfg.ASNFix.Overrides, &cfg.Geo.Areas}
 	for i := range cfg.ASNFix.ChinaIP {
 		paths = append(paths, &cfg.ASNFix.ChinaIP[i])
 	}
