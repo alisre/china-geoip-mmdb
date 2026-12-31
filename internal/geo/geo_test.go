@@ -77,3 +77,68 @@ func TestGCJToWGS(t *testing.T) {
 		t.Errorf("outside China must be unchanged, got %v,%v", lat, lon)
 	}
 }
+
+const resolveCSV = "id,pid,deep,name,ext_path,geo,polygon\n" +
+	`44,0,0,"广东省","广东省","113.2 23.1","112 22,114 22,114 24,112 24"` + "\n" +
+	`4403,44,1,"深圳市","广东省 深圳市","114.0 22.5","113.9 22.5,114 22.5,114 22.6"` + "\n" +
+	`440305,4403,2,"南山区","广东省 深圳市 南山区","113.9 22.5","EMPTY"` + "\n" +
+	`22,0,0,"吉林省","吉林省","125.3 43.8","EMPTY"` + "\n" +
+	`2202,22,1,"吉林市","吉林省 吉林市","126.5 43.8","EMPTY"` + "\n" +
+	`2201,22,1,"长春市","吉林省 长春市","125.3 43.8","EMPTY"` + "\n" +
+	`50,0,0,"重庆市","重庆市","106.5 29.5","EMPTY"` + "\n" +
+	`5001,50,1,"重庆城区","重庆市 重庆城区","106.5 29.5","EMPTY"` + "\n" +
+	`5002,50,1,"重庆郊县","重庆市 重庆郊县","108.1 30.2","EMPTY"` + "\n" +
+	`500103,5001,2,"渝中区","重庆市 重庆城区 渝中区","106.5 29.5","EMPTY"` + "\n" +
+	`45,0,0,"广西壮族自治区","广西壮族自治区","108.3 22.8","EMPTY"` + "\n"
+
+func TestResolveAbbreviatedNames(t *testing.T) {
+	g, err := Parse(strings.NewReader(resolveCSV))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		in      []string
+		p, c, d string
+	}{
+		{[]string{"广东", "深圳", "南山区"}, "广东省", "深圳市", "南山区"},
+		{[]string{"广东", "深圳"}, "广东省", "深圳市", ""},
+		{[]string{"广东", "深圳", "未知区"}, "广东省", "深圳市", ""},
+		{[]string{"吉林", "吉林市"}, "吉林省", "吉林市", ""}, // exact beats prefix
+		{[]string{"广西"}, "广西壮族自治区", "", ""},
+		{[]string{"重庆", "重庆", "渝中区"}, "重庆市", "重庆城区", "渝中区"},
+		{[]string{"重庆", "重庆"}, "重庆市", "重庆市", ""},
+		{[]string{"火星", "深圳"}, "", "", ""},
+	}
+	for _, tt := range tests {
+		p, c, d := g.Resolve(tt.in...)
+		if p != tt.p || c != tt.c || d != tt.d {
+			t.Errorf("Resolve(%q) = %q/%q/%q, want %q/%q/%q", tt.in, p, c, d, tt.p, tt.c, tt.d)
+		}
+	}
+
+	checks := []struct {
+		p, c string
+		want Consistency
+	}{
+		{"广东省", "深圳市", Consistent},
+		{"广东省", "", Consistent},
+		{"广西壮族自治区", "长春市", CityInOtherProvince},
+		{"广东省", "纽约", UnknownCity},
+		{"昆士兰", "", UnknownProvince},
+	}
+	for _, tt := range checks {
+		if got := g.Check(tt.p, tt.c); got != tt.want {
+			t.Errorf("Check(%q,%q) = %v, want %v", tt.p, tt.c, got, tt.want)
+		}
+	}
+
+	narrow, _ := g.Locate("广东省", "深圳市", "", false)
+	wide, _ := g.Locate("广东省", "深圳市", "", true)
+	prov, _ := g.Lookup("广东省", "", "")
+	if wide.Adcode != narrow.Adcode || wide.Level != City || wide.RadiusKm != prov.RadiusKm || narrow.RadiusKm >= prov.RadiusKm {
+		t.Errorf("Locate wide=%+v narrow=%+v province=%+v", wide, narrow, prov)
+	}
+	if sd, ok := SubdivisionOf(narrow.Adcode); !ok || sd.ISOCode != "GD" || sd.NameEn != "Guangdong" {
+		t.Errorf("SubdivisionOf(%d) = %+v, %v", narrow.Adcode, sd, ok)
+	}
+}

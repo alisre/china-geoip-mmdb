@@ -23,11 +23,32 @@ type Record struct {
 	ASNOrg   string
 	// Cloud names the cloud/IDC provider whose published ranges cover this record.
 	Cloud string
+	// Wide marks a range larger than geo.wide_prefix_ipv4/ipv6 (see MarkWide).
+	Wide bool
 }
 
 func (r Record) sameData(o Record) bool {
 	return r.Province == o.Province && r.City == o.City && r.District == o.District &&
-		r.ISP == o.ISP && r.HasASN == o.HasASN && r.ASN == o.ASN && r.ASNOrg == o.ASNOrg && r.Cloud == o.Cloud
+		r.ISP == o.ISP && r.HasASN == o.HasASN && r.ASN == o.ASN && r.ASNOrg == o.ASNOrg && r.Cloud == o.Cloud &&
+		r.Wide == o.Wide
+}
+
+// MarkWide sets Wide on records with more addresses than a /bits prefix of
+// their family and returns how many were marked. bits <= 0 marks nothing.
+func MarkWide(recs []Record, bits int) int {
+	if bits <= 0 {
+		return 0
+	}
+	n := 0
+	for i := range recs {
+		r := &recs[i]
+		limit := new(big.Int).Lsh(big.NewInt(1), uint(r.Start.BitLen()-min(bits, r.Start.BitLen())))
+		r.Wide = AddrCount(r.Start, r.End).Cmp(limit) > 0
+		if r.Wide {
+			n++
+		}
+	}
+	return n
 }
 
 type Options struct {

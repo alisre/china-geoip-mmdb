@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/oschwald/maxminddb-golang/v2"
@@ -20,6 +21,7 @@ import (
 	"china-geoip-mmdb/internal/config"
 	"china-geoip-mmdb/internal/geo"
 	"china-geoip-mmdb/internal/merge"
+	"china-geoip-mmdb/internal/qqwry"
 	"china-geoip-mmdb/internal/source"
 	"china-geoip-mmdb/internal/validate"
 	"china-geoip-mmdb/internal/writer"
@@ -94,6 +96,12 @@ func run(cfgPath string) error {
 		}
 		slog.Info("geo areas loaded", "path", cfg.Geo.Areas, "areas", gaz.Len())
 	}
+	var places []merge.Place
+	if cfg.Geo.QQWry != "" && cfg.Filter.IncludeIPv4 {
+		if places, err = loadQQWry(cfg, gaz); err != nil {
+			return fmt.Errorf("qqwry: %w", err)
+		}
+	}
 
 	mopt := merge.Options{PreserveCityWithoutASN: cfg.Build.PreserveCityWithoutASN}
 	var out4, out6 []merge.Record
@@ -117,6 +125,13 @@ func run(cfgPath string) error {
 			var n int
 			out4, n = merge.Tag(out4, tag4)
 			slog.Info("cloud tagged", "family", "ipv4", "pieces", n, "output_ranges", len(out4))
+		}
+		if places != nil {
+			var rs merge.RefineStats
+			out4, rs = merge.Refine(out4, places)
+			slog.Info("qqwry refined", "family", "ipv4", "pieces", rs.Pieces, "output_ranges", len(out4),
+				"addrs_to_city", rs.ToCity.String(), "addrs_to_district", rs.ToDistrict.String(),
+				"agree_addrs", rs.Agree.String(), "conflict_addrs", rs.Conflict.String(), "unknown_addrs", rs.Unknown.String())
 		}
 	}
 	if cfg.Filter.IncludeIPv6 {
@@ -144,11 +159,29 @@ func run(cfgPath string) error {
 	if len(out4)+len(out6) == 0 {
 		return errors.New("no mainland records to write; check filter.country_name against the source files")
 	}
+	if ap := cfg.Geo.ASNProvince; ap.MinShare > 0 {
+		opt := merge.ASNProvinceOptions{MinShare: ap.MinShare, MinRanges: ap.MinRanges}
+		if cfg.ASNFix.Names != "" {
+			if opt.Only, err = asn.ReadNames(cfg.ASNFix.Names); err != nil {
+				return err
+			}
+		}
+		byASN := merge.LearnASNProvinces([][]merge.Record{out4, out6}, opt)
+		n4, a4 := merge.FillProvince(out4, byASN, cfg.Filter.CityFromProvince)
+		n6, a6 := merge.FillProvince(out6, byASN, cfg.Filter.CityFromProvince)
+		slog.Info("province inferred from asn", "provincial_asns", len(byASN),
+			"ipv4_ranges", n4, "ipv4_addrs", a4.String(), "ipv6_ranges", n6, "ipv6_addrs", a6.String())
+	}
+	n4, n6 := merge.MarkWide(out4, cfg.Geo.WidePrefixIPv4), merge.MarkWide(out6, cfg.Geo.WidePrefixIPv6)
+	if n4+n6 > 0 {
+		slog.Info("wide ranges marked", "ipv4", n4, "ipv6", n6)
+	}
 
 	b, err := writer.New(writer.Options{
 		DatabaseType:            cfg.Build.DatabaseType,
 		CountryCode:             cfg.Filter.CountryCode,
 		CountryName:             cfg.Filter.CountryName,
+		CountryNameEn:           cfg.Filter.CountryNameEn,
 		RecordSize:              cfg.Build.RecordSize,
 		IncludeReservedNetworks: cfg.Build.IncludeReservedNetworks,
 		SkipReserved:            cfg.Build.SkipInvalidRecords,
@@ -160,6 +193,8 @@ func run(cfgPath string) error {
 	if gaz != nil {
 		logGeo("ipv4", out4, gaz)
 		logGeo("ipv6", out6, gaz)
+		logAnomalies("ipv4", out4, gaz)
+		logAnomalies("ipv6", out6, gaz)
 	}
 	slog.Info("building mmdb tree", "ipv4_ranges", len(out4), "ipv6_ranges", len(out6))
 	if out4, err = b.Insert(out4); err != nil {
@@ -204,6 +239,9 @@ func checkInputs(cfg config.Config) error {
 	paths := append([]string{cfg.Source.ASN}, cfg.ASNFix.Paths()...)
 	if cfg.Geo.Areas != "" {
 		paths = append(paths, cfg.Geo.Areas)
+	}
+	if cfg.Geo.QQWry != "" {
+		paths = append(paths, cfg.Geo.QQWry)
 	}
 	for _, t := range cfg.Cloud {
 		paths = append(paths, t.Files...)
@@ -389,6 +427,102 @@ func logGeo(fam string, recs []merge.Record, gaz *geo.Gazetteer) {
 		args = append(args, l.String(), fmt.Sprintf("%d ranges / %.2f%% addrs", ranges[l], share))
 	}
 	slog.Info("geo precision", args...)
+}
+
+// logAnomalies reports upstream province/city pairs that do not form a known
+// administrative path (e.g. 广西壮族自治区|长春市), with the largest examples.
+func logAnomalies(fam string, recs []merge.Record, gaz *geo.Gazetteer) {
+	type combo struct {
+		kind     geo.Consistency
+		province string
+		city     string
+	}
+	ranges := map[combo]int{}
+	addrs := map[combo]*big.Int{}
+	for _, r := range recs {
+		k := gaz.Check(r.Province, r.City)
+		if k == geo.Consistent {
+			continue
+		}
+		c := combo{k, r.Province, r.City}
+		if addrs[c] == nil {
+			addrs[c] = new(big.Int)
+		}
+		ranges[c]++
+		addrs[c].Add(addrs[c], merge.AddrCount(r.Start, r.End))
+	}
+	if len(ranges) == 0 {
+		return
+	}
+	combos := slices.SortedFunc(func(yield func(combo) bool) {
+		for c := range ranges {
+			if !yield(c) {
+				return
+			}
+		}
+	}, func(a, b combo) int {
+		if c := addrs[b].Cmp(addrs[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a.province+a.city, b.province+b.city)
+	})
+	byKind := map[geo.Consistency]int{}
+	total := 0
+	for _, c := range combos {
+		byKind[c.kind]++
+		total += ranges[c]
+	}
+	var top []string
+	for _, c := range combos[:min(10, len(combos))] {
+		top = append(top, fmt.Sprintf("%s|%s(%s,%d ranges,%s addrs)", c.province, c.city, c.kind, ranges[c], addrs[c]))
+	}
+	slog.Warn("inconsistent province/city in city source", "family", fam, "combos", len(combos), "ranges", total,
+		geo.UnknownProvince.String(), byKind[geo.UnknownProvince],
+		geo.CityInOtherProvince.String(), byKind[geo.CityInOtherProvince],
+		geo.UnknownCity.String(), byKind[geo.UnknownCity],
+		"top", strings.Join(top, "; "))
+}
+
+// loadQQWry reads geo.qqwry and returns its mainland ranges with names
+// normalized through the gazetteer, sorted and non-overlapping.
+func loadQQWry(cfg config.Config, gaz *geo.Gazetteer) ([]merge.Place, error) {
+	es, err := qqwry.ReadFile(cfg.Geo.QQWry)
+	if err != nil {
+		return nil, err
+	}
+	var places []merge.Place
+	var mainland, excluded, unresolved, overlaps int
+	for _, e := range es {
+		names, ok := e.Names(cfg.Filter.CountryName)
+		if !ok || len(names) == 0 {
+			continue
+		}
+		mainland++
+		if slices.ContainsFunc(cfg.Filter.ExcludeProvinces, func(p string) bool { return p != "" && strings.HasPrefix(names[0], p) }) {
+			excluded++
+			continue
+		}
+		p := merge.Place{Start: e.Start, End: e.End}
+		if p.Province, p.City, p.District = gaz.Resolve(names...); p.Province == "" {
+			unresolved++
+			continue
+		}
+		if k := len(places); k > 0 {
+			last := &places[k-1]
+			if p.Start.Compare(last.End) <= 0 {
+				overlaps++
+				continue
+			}
+			if last.End.Next() == p.Start && last.Province == p.Province && last.City == p.City && last.District == p.District {
+				last.End = p.End
+				continue
+			}
+		}
+		places = append(places, p)
+	}
+	slog.Info("qqwry loaded", "path", cfg.Geo.QQWry, "entries", len(es), "mainland", mainland,
+		"excluded_province", excluded, "unresolved", unresolved, "overlaps_skipped", overlaps, "places", len(places))
+	return places, nil
 }
 
 func runLookup(cfgPath, dbPath, ipStr string) error {

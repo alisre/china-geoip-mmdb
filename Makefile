@@ -22,11 +22,12 @@ ASN_NAMES_URL ?= $(GH_PROXY)https://raw.githubusercontent.com/missuo/ASN-China/m
 IPDATA_BASE   ?= $(GH_PROXY)https://raw.githubusercontent.com/axpwx/IP-Data/master/provider
 IPLIST_BASE   ?= https://metowolf.github.io/iplist/data/isp
 GEO_URL       ?= $(GH_PROXY)https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/latest/download/ok_geo.csv.7z
+QQWRY_URL     ?= $(GH_PROXY)https://github.com/metowolf/qqwry.dat/releases/latest/download/qqwry.dat
 IPDATA_PROVIDERS := huawei aliyun tencent baidu jdcloud ksyun ucloud aws azure all
 IPLIST_PROVIDERS := huawei aliyun tencent baidu ksyun ucloud bytedance
 CURL := curl -fL --retry 5 --retry-all-errors
 
-.PHONY: all build test download download-asn-fix download-providers download-geo run lookup verify clean
+.PHONY: all build test download download-asn-fix download-providers download-geo download-qqwry run lookup verify clean
 
 all: build
 
@@ -48,6 +49,7 @@ download:
 	$(MAKE) download-asn-fix
 	$(MAKE) download-providers
 	$(MAKE) download-geo
+	$(MAKE) download-qqwry
 
 # Inputs of config.yaml asn_fix.
 download-asn-fix:
@@ -79,6 +81,12 @@ download-geo:
 	@mkdir -p $(DATA_DIR)
 	$(CURL) -o $(DATA_DIR)/ok_geo.csv.7z.download $(GEO_URL)
 	mv -f $(DATA_DIR)/ok_geo.csv.7z.download $(DATA_DIR)/ok_geo.csv.7z
+
+# Input of config.yaml geo.qqwry (纯真 IP database, weekly).
+download-qqwry:
+	@mkdir -p $(DATA_DIR)
+	$(CURL) -o $(DATA_DIR)/qqwry.dat.download $(QQWRY_URL)
+	mv -f $(DATA_DIR)/qqwry.dat.download $(DATA_DIR)/qqwry.dat
 
 run: build
 	./$(BIN) -config $(CONFIG)

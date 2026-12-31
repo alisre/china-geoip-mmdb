@@ -259,3 +259,53 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestQQWryRefineAndPrecision(t *testing.T) {
+	dir, cfgPath := setup(t, "    - {ip: 1.0.9.1, district: 天河区, adcode: 440106, precision: district, subdivision_iso_code: GD}\n")
+	must(t, os.WriteFile(filepath.Join(dir, "data/ok_geo.csv"), []byte("id,pid,deep,name,ext_path,geo,polygon\n"+
+		`44,0,0,"广东省","广东省","113.266887 23.133306","112 22,114 22,114 24,112 24"`+"\n"+
+		`4401,44,1,"广州市","广东省 广州市","113.264385 23.129112","113 23,113.5 23,113.5 23.5"`+"\n"+
+		`440106,4401,2,"天河区","广东省 广州市 天河区","113.361200 23.124680","113.3 23.1,113.4 23.1,113.4 23.2"`+"\n"+
+		`35,0,0,"福建省","福建省","119.296494 26.074508","EMPTY"`+"\n"+
+		`3501,35,1,"福州市","福建省 福州市","119.296494 26.074508","EMPTY"`+"\n"), 0o644))
+	testutil.WriteQQWry(t, filepath.Join(dir, "data/qqwry.dat"), []testutil.QQWryEntry{
+		{Start: "1.0.9.0", End: "1.0.9.255", Country: "中国–广东–广州–天河区", Area: "电信"},
+		{Start: "1.0.10.0", End: "1.0.10.255", Country: "中国–福建–福州", Area: "电信"}, // disagrees with 广东省: ignored
+		{Start: "8.8.8.0", End: "8.8.8.255", Country: "美国", Area: "Google"},
+	})
+	cfg, err := os.ReadFile(cfgPath)
+	must(t, err)
+	cfg = append(cfg, "geo:\n  areas: ./data/ok_geo.csv\n  qqwry: ./data/qqwry.dat\n  wide_prefix_ipv4: 25\nfilter:\n  country_name_en: China\n"...)
+	must(t, os.WriteFile(cfgPath, cfg, 0o644))
+	if err := run(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	db, err := maxminddb.Open(filepath.Join(dir, "output/China-City-ASN.mmdb"))
+	must(t, err)
+	defer db.Close()
+
+	prov, _, err := validate.Lookup(db, netip.MustParseAddr("1.0.12.1"))
+	must(t, err)
+	tests := []struct {
+		ip, district, precision string
+		adcode                  uint32
+	}{
+		{"1.0.9.1", "天河区", "district", 440106},
+		{"1.0.10.1", "", "city", 440100},
+		{"1.0.12.1", "", "city", 440100},
+	}
+	for _, tt := range tests {
+		rec, found, err := validate.Lookup(db, netip.MustParseAddr(tt.ip))
+		must(t, err)
+		if !found || rec.CityName() != "广州市" || rec.District != tt.district || rec.Precision != tt.precision || rec.Adcode != tt.adcode {
+			t.Errorf("%s: %s/%s precision=%q adcode=%d, want 广州市/%s %s %d", tt.ip, rec.CityName(), rec.District, rec.Precision, rec.Adcode, tt.district, tt.precision, tt.adcode)
+		}
+		if rec.SubdivisionISOCode() != "GD" || rec.Subdivisions[0].Names["en"] != "Guangdong" || rec.Country.Names["en"] != "China" {
+			t.Errorf("%s: subdivision %+v country %+v", tt.ip, rec.Subdivisions, rec.Country)
+		}
+	}
+	// 1.0.12.0-1.0.15.255 is wider than /25: city radius widened to the province's.
+	if prov.Location == nil || prov.Location.AccuracyRadius < 100 {
+		t.Errorf("wide range location %+v, want province-sized radius", prov.Location)
+	}
+}

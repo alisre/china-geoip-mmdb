@@ -52,6 +52,10 @@ type Area struct {
 // ("广东省 深圳市 南山区").
 type Gazetteer struct {
 	byPath map[string]Area
+	// cityProvinces maps a city-level name to the provinces that have it.
+	cityProvinces map[string][]string
+	// children maps a path ("" for the root) to its direct children's names.
+	children map[string][]string
 }
 
 // Len returns the number of indexed areas.
@@ -75,6 +79,127 @@ func (g *Gazetteer) Lookup(province, city, district string) (Area, bool) {
 	}
 	a, ok := g.byPath[province]
 	return a, ok
+}
+
+// Locate is Lookup, except that for a wide range (one an ISP is unlikely to
+// use in a single place) a city/district radius is widened to the province's.
+func (g *Gazetteer) Locate(province, city, district string, wide bool) (Area, bool) {
+	a, ok := g.Lookup(province, city, district)
+	if ok && wide && a.Level > Province {
+		if p, ok := g.byPath[province]; ok && p.RadiusKm > a.RadiusKm {
+			a.RadiusKm = p.RadiusKm
+		}
+	}
+	return a, ok
+}
+
+// Resolve maps possibly abbreviated names, most general first, as used by
+// QQWry ("广东", "深圳", "南山区"; municipalities repeat the province:
+// "重庆", "重庆", "渝中区") to full gazetteer names. It stops at the first
+// name that does not resolve unambiguously and returns what it resolved.
+// Municipality districts get the province as city and the real
+// intermediate level as needed ("重庆市", "重庆城区", "渝中区"), which is
+// the naming the upstream source uses.
+func (g *Gazetteer) Resolve(names ...string) (province, city, district string) {
+	if len(names) == 0 {
+		return
+	}
+	if province = g.child("", names[0]); province == "" {
+		return
+	}
+	if len(names) == 1 {
+		return
+	}
+	municipality := names[1] == names[0] || g.child("", names[1]) == province
+	if municipality {
+		city = province
+	} else if city = g.child(province, names[1]); city == "" {
+		return
+	}
+	if len(names) == 2 {
+		return
+	}
+	if !municipality {
+		district = g.child(province+" "+city, names[2])
+		return
+	}
+	// A municipality's districts sit under one of its city-level children.
+	var found []string
+	for _, c := range g.children[province] {
+		if d := g.child(province+" "+c, names[2]); d != "" {
+			found = append(found, c, d)
+		}
+	}
+	if len(found) == 2 {
+		city, district = found[0], found[1]
+	}
+	return
+}
+
+// child returns the child of parent named name, or the only child whose name
+// is name plus an administrative suffix (广东 → 广东省, 内蒙古 → 内蒙古自治区).
+func (g *Gazetteer) child(parent, name string) string {
+	if name == "" {
+		return ""
+	}
+	match := ""
+	for _, c := range g.children[parent] {
+		if c == name {
+			return c
+		}
+		if strings.HasPrefix(c, name) {
+			if match != "" {
+				return ""
+			}
+			match = c
+		}
+	}
+	return match
+}
+
+// Consistency classifies a province/city name pair against the gazetteer.
+type Consistency int
+
+const (
+	Consistent Consistency = iota
+	// UnknownProvince: the province name is not a known province.
+	UnknownProvince
+	// CityInOtherProvince: the city exists, but only under other provinces
+	// (e.g. 广西壮族自治区|长春市).
+	CityInOtherProvince
+	// UnknownCity: the city name is not a known city-level division anywhere.
+	UnknownCity
+)
+
+func (c Consistency) String() string {
+	return [...]string{"consistent", "unknown_province", "city_in_other_province", "unknown_city"}[c]
+}
+
+// Check reports whether province and city form a known path. An empty
+// province or city, and city == province (filter.city_from_province), are
+// consistent.
+func (g *Gazetteer) Check(province, city string) Consistency {
+	if province == "" {
+		return Consistent
+	}
+	if _, ok := g.byPath[province]; !ok {
+		return UnknownProvince
+	}
+	if city == "" || city == province {
+		return Consistent
+	}
+	if _, ok := g.byPath[province+" "+city]; ok {
+		return Consistent
+	}
+	ps := g.cityProvinces[city]
+	switch {
+	case len(ps) == 0:
+		return UnknownCity
+	case slices.Contains(ps, province):
+		return Consistent
+	default:
+		return CityInOtherProvince
+	}
 }
 
 // Load reads ok_geo.csv, or the ok_geo.csv inside a .7z archive.
@@ -133,7 +258,7 @@ func Parse(r io.Reader) (*Gazetteer, error) {
 	if !slices.Equal(hdr, header) {
 		return nil, fmt.Errorf("unexpected header %q, want %q", hdr, header)
 	}
-	g := &Gazetteer{byPath: map[string]Area{}}
+	g := &Gazetteer{byPath: map[string]Area{}, cityProvinces: map[string][]string{}, children: map[string][]string{}}
 	for {
 		rec, err := cr.Read()
 		if errors.Is(err, io.EOF) {
@@ -148,7 +273,16 @@ func Parse(r io.Reader) (*Gazetteer, error) {
 			return nil, fmt.Errorf("line %d: %w", line, err)
 		}
 		if ok {
-			g.byPath[strings.Clone(rec[4])] = a
+			p := strings.Clone(rec[4])
+			g.byPath[p] = a
+			if prov, city, ok := strings.Cut(p, " "); ok && a.Level == City && !slices.Contains(g.cityProvinces[city], prov) {
+				g.cityProvinces[city] = append(g.cityProvinces[city], prov)
+			}
+			parent, name := "", p
+			if i := strings.LastIndexByte(p, ' '); i >= 0 {
+				parent, name = p[:i], p[i+1:]
+			}
+			g.children[parent] = append(g.children[parent], name)
 		}
 	}
 	if len(g.byPath) == 0 {

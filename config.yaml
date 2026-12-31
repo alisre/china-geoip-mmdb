@@ -55,13 +55,30 @@ asn_fix:
 output:
   file: ./output/China-City-ASN.mmdb
 
-# Adds "adcode" and "location" {latitude, longitude, accuracy_radius} for the
+# Adds "adcode", "precision" (district/city/province), "location" {latitude,
+# longitude, accuracy_radius} and subdivisions[0].iso_code / names.en for the
 # most specific matching level (district > city > province) from AreaCity
 # ok_geo.csv (xiangyuecn/AreaCity-JsSpider-StatsGov, MIT). Coordinates are
 # converted from GCJ-02 to WGS-84; accuracy_radius (km) is the radius of a
 # circle with the division's area. .7z is read directly. "" disables it.
 geo:
   areas: ./data/ok_geo.csv.7z
+  # 纯真 qqwry.dat (metowolf/qqwry.dat, IPv4 only). Fills a missing city /
+  # district where it agrees with the city source on province (and city, if
+  # set); never overrides existing names. "" disables it.
+  qqwry: ./data/qqwry.dat
+  # Ranges larger than these prefixes (mobile/CGNAT pools, ISP-wide blocks)
+  # report the province's accuracy_radius even when matched to a city/district.
+  wide_prefix_ipv4: 16
+  wide_prefix_ipv6: 32
+  # Fill the province of ranges that have none (mostly IPv6 country-only rows)
+  # from their ASN, for ASNs whose located addresses are >= min_share in one
+  # province in every family. Nationwide ASNs (AS4134...) never qualify; with
+  # asn_fix.asn_names set, only ASNs in that China ASN list are considered.
+  # min_share: 0 disables it.
+  asn_province:
+    min_share: 0.95
+    min_ranges: 20
 
 # Writes a "cloud" field for ranges published by cloud/IDC providers
 # (axpwx/IP-Data provider/*, metowolf/iplist data/isp/*). Independent of ASN:
@@ -98,6 +115,8 @@ filter:
   # Must equal the 4th column of the source file. ip2region-xdb writes exactly
   # "中国" for mainland rows and "中国香港"/"中国澳门"/"中国台湾" for HK/MO/TW.
   country_name: 中国
+  # Written to country.names.en.
+  country_name_en: China
   # Defensive: drop rows whose province starts with one of these prefixes.
   exclude_provinces: [香港, 澳门, 台湾]
   # 上游只精确到省级时 city 为空。直辖市省市同名，用省份名补齐 city，
@@ -131,6 +150,11 @@ validate:
     - ip: 114.116.220.42
       asn: 23724
       cloud: 华为云
-  #  - ip: 114.114.114.114
-  #    province: 江苏省
-  #    asn: 21859
+    # adcode / precision regressions (picked from a real build, 2026-12-31).
+    # 114DNS: city-level only upstream.
+    - {ip: 114.114.114.114, province: 江苏省, city: 南京市, adcode: 320100, precision: city, subdivision_iso_code: JS, asn: 21859}
+    # Tsinghua University / CERNET centre: CERNET institutional blocks resolve to the district.
+    - {ip: 166.111.8.28, province: 北京市, city: 北京市, district: 海淀区, adcode: 110108, precision: district, asn: 4538}
+    - {ip: 202.112.0.36, district: 海淀区, adcode: 110108, precision: district, subdivision_iso_code: BJ}
+    # Chongqing districts sit under 重庆城区 in both upstream and AreaCity.
+    - {ip: 61.128.128.68, province: 重庆市, city: 重庆城区, district: 渝中区, adcode: 500103, subdivision_iso_code: CQ}

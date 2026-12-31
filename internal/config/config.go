@@ -34,6 +34,26 @@ type Source struct {
 type Geo struct {
 	// Areas is ok_geo.csv or the released ok_geo.csv.7z.
 	Areas string `yaml:"areas"`
+	// QQWry is a 纯真 qqwry.dat (IPv4). Where it agrees with the city source
+	// on province (and city, if set) it fills a missing city/district.
+	// Requires Areas, which normalizes its abbreviated names.
+	QQWry string `yaml:"qqwry"`
+	// WidePrefixIPv4/IPv6: ranges with more addresses than a /N widen a
+	// city/district accuracy_radius to the province's. 0 disables.
+	WidePrefixIPv4 int `yaml:"wide_prefix_ipv4"`
+	WidePrefixIPv6 int `yaml:"wide_prefix_ipv6"`
+	// ASNProvince fills the province of records that have none (mostly IPv6)
+	// from their ASN, for ASNs whose located addresses sit almost entirely in
+	// one province. MinShare 0 disables.
+	ASNProvince ASNProvince `yaml:"asn_province"`
+}
+
+type ASNProvince struct {
+	// MinShare (0-1] of an ASN's located addresses its top province must hold
+	// in every address family.
+	MinShare float64 `yaml:"min_share"`
+	// MinRanges is the minimum number of located ranges for the ASN.
+	MinRanges int `yaml:"min_ranges"`
 }
 
 type Output struct {
@@ -96,6 +116,8 @@ func (f ASNFix) Paths() []string {
 type Filter struct {
 	// CountryCode is written into country.iso_code of every output record.
 	CountryCode string `yaml:"country_code"`
+	// CountryNameEn, when set, is written to country.names.en.
+	CountryNameEn string `yaml:"country_name_en"`
 	// CountryName must equal the country column of the upstream source line.
 	// Upstream writes exactly "中国" for mainland rows and "中国香港" /
 	// "中国澳门" / "中国台湾" for HK/MO/TW.
@@ -130,16 +152,20 @@ type Validate struct {
 // Check is a known-IP regression test. Empty string fields, a zero Adcode and
 // a nil ASN are not compared. Absent=true asserts that the IP is not in the database.
 type Check struct {
-	IP       string  `yaml:"ip"`
-	Absent   bool    `yaml:"absent"`
-	Province string  `yaml:"province"`
-	City     string  `yaml:"city"`
-	District string  `yaml:"district"`
-	ISP      string  `yaml:"isp"`
-	Cloud    string  `yaml:"cloud"`
-	Adcode   uint32  `yaml:"adcode"`
-	ASN      *uint32 `yaml:"asn"`
-	ASNOrg   string  `yaml:"asn_org"`
+	IP       string `yaml:"ip"`
+	Absent   bool   `yaml:"absent"`
+	Province string `yaml:"province"`
+	City     string `yaml:"city"`
+	District string `yaml:"district"`
+	ISP      string `yaml:"isp"`
+	Cloud    string `yaml:"cloud"`
+	Adcode   uint32 `yaml:"adcode"`
+	// Precision is the expected geo match level: district, city or province.
+	Precision string `yaml:"precision"`
+	// SubdivisionISOCode is the expected subdivisions[0].iso_code ("GD").
+	SubdivisionISOCode string  `yaml:"subdivision_iso_code"`
+	ASN                *uint32 `yaml:"asn"`
+	ASNOrg             string  `yaml:"asn_org"`
 }
 
 func Default() Config {
@@ -180,7 +206,7 @@ func Load(path string) (Config, error) {
 	}
 	base := filepath.Dir(path)
 	paths := []*string{&cfg.Source.IPv4, &cfg.Source.IPv6, &cfg.Source.ASN, &cfg.Output.File,
-		&cfg.ASNFix.FallbackMMDB, &cfg.ASNFix.Names, &cfg.ASNFix.Overrides, &cfg.Geo.Areas}
+		&cfg.ASNFix.FallbackMMDB, &cfg.ASNFix.Names, &cfg.ASNFix.Overrides, &cfg.Geo.Areas, &cfg.Geo.QQWry}
 	for i := range cfg.ASNFix.ChinaIP {
 		paths = append(paths, &cfg.ASNFix.ChinaIP[i])
 	}
@@ -229,6 +255,15 @@ func (c Config) Check() error {
 	case 24, 28, 32:
 	default:
 		errs = append(errs, fmt.Errorf("build.record_size must be 24, 28 or 32, got %d", c.Build.RecordSize))
+	}
+	if c.Geo.QQWry != "" && c.Geo.Areas == "" {
+		errs = append(errs, errors.New("geo.qqwry requires geo.areas"))
+	}
+	if s := c.Geo.ASNProvince.MinShare; s < 0 || s > 1 {
+		errs = append(errs, fmt.Errorf("geo.asn_province.min_share must be in [0,1], got %v", s))
+	}
+	if c.Geo.WidePrefixIPv4 < 0 || c.Geo.WidePrefixIPv4 > 32 || c.Geo.WidePrefixIPv6 < 0 || c.Geo.WidePrefixIPv6 > 128 {
+		errs = append(errs, errors.New("geo.wide_prefix_ipv4/ipv6 must be 0-32 / 0-128"))
 	}
 	for i, t := range c.Cloud {
 		if t.Name == "" || len(t.Files) == 0 {

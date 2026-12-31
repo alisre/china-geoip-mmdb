@@ -10,7 +10,7 @@
 ## 快速开始
 
 ```bash
-make download   # 下载 ipv4_source.txt / ipv6_source.txt（约 430MB）和 GeoLite2-ASN.mmdb
+make download   # 下载 ipv4_source.txt / ipv6_source.txt（约 430MB）、GeoLite2-ASN.mmdb、ASN 修正、云厂商和行政区数据
 make run        # 编译并构建 output/China-City-ASN.mmdb
 make lookup IP=114.114.114.114
 make test
@@ -25,7 +25,7 @@ go build -o china-geoip-mmdb ./cmd/builder
 ./china-geoip-mmdb -db /path/to/China-City-ASN.mmdb -lookup 1.2.3.4
 ```
 
-需要 Go 1.24+。
+需要 Go 1.27.5+（见 `go.mod`）。
 
 ## GitHub Actions 每日构建
 
@@ -55,8 +55,10 @@ sha256sum -c China-City-ASN.mmdb.sha256
 | `data/ASN.China.list` | [missuo/ASN-China](https://github.com/missuo/ASN-China) |
 | `data/providers/<厂商>-cidr-ipv{4,6}.txt` | [axpwx/IP-Data](https://github.com/axpwx/IP-Data) `provider/`（默认不启用，`make download-providers`） |
 | `data/providers/metowolf-<厂商>.txt` | [metowolf/iplist](https://github.com/metowolf/iplist) `data/isp/`（同上） |
+| `data/qqwry.dat` | 纯真 IP 数据库，[metowolf/qqwry.dat](https://github.com/metowolf/qqwry.dat) Release（约 25MB，每周更新；`make download-qqwry`，`QQWRY_URL=...` 可覆盖） |
+| `data/ok_geo.csv.7z` | [xiangyuecn/AreaCity-JsSpider-StatsGov](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov) Release 的 `ok_geo.csv.7z`（约 16MB，MIT；`make download-geo`，`GEO_URL=...` 可覆盖） |
 
-`make download-asn-fix` 只下载 ASN 修正相关文件。GitHub 地址默认加 `GH_PROXY=https://gh-proxy.com/` 前缀，
+`make download-asn-fix` 只下载 ASN 修正相关文件，`make download-providers` 只下载云厂商网段，`make download-geo` 只下载行政区数据，`make download-qqwry` 只下载纯真库。GitHub 地址默认加 `GH_PROXY=https://gh-proxy.com/` 前缀，
 `GH_PROXY= make download` 可直连。
 
 ### ASN 修正（`asn_fix`）
@@ -113,10 +115,13 @@ start_ip|end_ip|洲|国家|省份|城市|区县|ISP|net
 
 ```json
 {
-  "country": { "iso_code": "CN", "names": { "zh-CN": "中国" } },
-  "subdivisions": [ { "names": { "zh-CN": "广东省" } } ],
+  "country": { "iso_code": "CN", "names": { "zh-CN": "中国", "en": "China" } },
+  "subdivisions": [ { "iso_code": "GD", "names": { "zh-CN": "广东省", "en": "Guangdong" } } ],
   "city": { "names": { "zh-CN": "深圳市" } },
   "district": "南山区",
+  "adcode": 440305,
+  "precision": "district",
+  "location": { "latitude": 22.5361, "longitude": 113.9354, "accuracy_radius": 15 },
   "isp": "中国电信",
   "cloud": "阿里云",
   "autonomous_system_number": 4134,
@@ -125,16 +130,45 @@ start_ip|end_ip|洲|国家|省份|城市|区县|ISP|net
 ```
 
 空字段不写入；没有 ASN 覆盖的城市网段保留城市信息，不写 ASN 字段。
-`district`、`isp`、`cloud` 是自定义字段。`district` 来自上游 GeoCN，约 91% 的大陆 IPv4 网段有区县，
+`district`、`adcode`、`precision`、`isp`、`cloud` 是自定义字段。`district` 来自上游 GeoCN，约 91% 的大陆 IPv4 网段有区县，
 云/IDC 网段通常只到省级。`cloud` 由配置 `cloud` 按 axpwx/IP-Data、metowolf/iplist 的云厂商网段打标
 （如 `阿里云`、`华为云`、`IDC`），与 ASN 独立：`114.116.220.42` 为 `asn=23724, cloud=华为云`。元数据 `database_type` 为 `China-City-ASN`。
+
+`adcode` 和 `location` 由配置 `geo`（AreaCity `ok_geo.csv`）按 区县 → 城市 → 省 逐级回退匹配，取最精确的一级：
+
+- `adcode`：6 位行政区划代码（如区县 `440305`、城市 `440300`、省 `440000`）。
+- `precision`：实际匹配到的级别，`district` / `city` / `province`。只到省级的结果（常见于移动网络、
+  云/IDC 大段）坐标是省中心，不要当作真实位置。
+- `subdivisions[0].iso_code` / `names.en`：ISO 3166-2:CN 省级代码（不带 `CN-` 前缀，与 GeoIP2 一致）和英文名，
+  由 `adcode` 前两位得出，兼容按 GeoIP2 结构读取的工具。
+- `location.latitude` / `longitude`：该行政区中心点，已由 GCJ-02 转为 **WGS-84**，保留 4 位小数。
+- `location.accuracy_radius`：与该行政区面积相等的圆的半径（km），反映的是行政区大小，不是 IP 定位误差。
+  只匹配到省级时半径可达数百公里。网段大于 `geo.wide_prefix_ipv4`/`ipv6`（默认 /16、/32）时，即使匹配到
+  城市/区县，半径也放大到所在省的半径，避免把省会出口等大网段当成精确位置。
+
+上游名称匹配不上的记录不写这些字段。构建日志 `geo precision` 按网段数和地址数输出各级占比；
+`inconsistent province/city in city source` 输出上游省/市对不上的组合（如外国地名、`广西壮族自治区|长春市`），只记录不修改。
+
+### 定位补全
+
+- **纯真 qqwry（`geo.qqwry`，仅 IPv4）**：把城市网段按纯真库的网段边界拆分，纯真库的「中国–广东–深圳–南山区」
+  先经 AreaCity 规范成全称（`广东省|深圳市|南山区`，直辖市区县如 `重庆市|重庆城区|渝中区`）。
+  只在 **省份一致**（上游有城市时还要求城市一致）时补齐上游缺失的城市/区县，**从不改写已有值**；
+  省份或区县冲突时保留上游。日志 `qqwry refined` 输出补到城市/区县的地址数以及一致/冲突/未知的地址数。
+  纯真库的 ISP/机构字段（如学校、网吧）目前不使用。
+- **按 ASN 推断省份（`geo.asn_province`）**：上游 IPv6 有大量只有国家、没有省份的网段（如 `240e::` 电信大段）。
+  用已定位的网段统计每个 ASN 的省份分布，某 ASN 在每个地址族中都有 ≥ `min_share`（默认 95%）的地址
+  在同一省、且至少 `min_ranges` 个网段时，视为省级网络，给它名下无省份的网段补上省份。
+  AS4134、AS4837 等全国骨干不会满足条件；配置了 `asn_fix.asn_names` 时只考虑该中国 ASN 列表中的 ASN，
+  避免境外运营商（如 AS6939）因少量被标为大陆的网段而入选。日志 `province inferred from asn` 输出补齐数量。示例中 `location` 数值仅为示意，以实际构建为准。
 
 ## 构建流程
 
 1. 检查输入文件存在且非空。
 2. 读取 GeoLite2-ASN，IPv4/IPv6 分开，排序并合并相邻同 ASN 网段，再依次叠加 `asn_fix` 修正层。
 3. 解析城市源文件：校验字段数、IP、起止顺序、地址族；筛选大陆；排序、去重、检测重叠、合并相邻同数据网段。
-4. 双指针做网段交集：城市网段在 ASN 边界处拆分，ASN 前、ASN 之间、城市末尾的空缺保留为无 ASN 段。
+4. 双指针做网段交集：城市网段在 ASN 边界处拆分，ASN 前、ASN 之间、城市末尾的空缺保留为无 ASN 段；
+   再依次叠加云厂商标记、纯真库补全城市/区县、按 ASN 推断省份、标记大网段。
 5. 写入 IPv6 树（IPv4 自动映射到 `::/96`，并有 `::ffff:0:0/96` 等别名）。
 6. 先写到同目录临时文件，再做校验：元数据检查，每个地址族按 `sample_size` 抽样核对网段首尾 IP，
    以及运行 `validate.checks` 中的已知 IP 用例。
@@ -150,7 +184,11 @@ start_ip|end_ip|洲|国家|省份|城市|区县|ISP|net
 - `build.skip_invalid_records: false`（默认）：格式错误、重叠网段、保留网段都直接终止构建。
 - `build.preserve_city_without_asn: true`：保留无 ASN 的城市网段。
 - `validate.min_ipv4_ranges` / `min_ipv6_ranges`：CI 质量门槛，记录数异常下降时终止。
-- `validate.checks`：已知 IP 回归用例，`absent: true` 表示该 IP 不应存在（例如境外、港澳台 IP）。
+- `geo.areas`：AreaCity `ok_geo.csv` 或 `ok_geo.csv.7z`（直接读取压缩包），设为 `""` 关闭 `adcode`/`location` 等字段。
+- `geo.qqwry`：纯真 `qqwry.dat`，需要同时配置 `geo.areas`；设为 `""` 关闭。
+- `geo.wide_prefix_ipv4` / `wide_prefix_ipv6`、`geo.asn_province`：见「定位补全」，设为 0 关闭。
+- `validate.checks`：已知 IP 回归用例，`absent: true` 表示该 IP 不应存在（例如境外、港澳台 IP）；
+  可比较 `province`/`city`/`district`/`isp`/`cloud`/`asn`/`asn_org`/`adcode`/`precision`/`subdivision_iso_code`，留空的字段不比较。
 
 ## Nginx
 
@@ -158,8 +196,14 @@ start_ip|end_ip|洲|国家|省份|城市|区县|ISP|net
 geoip2 /etc/nginx/geoIP/China-City-ASN.mmdb {
     $geoip_country   country iso_code;
     $geoip_province  subdivisions 0 names zh-CN;
+    $geoip_prov_code subdivisions 0 iso_code;
     $geoip_city      city names zh-CN;
     $geoip_district  district;
+    $geoip_adcode    adcode;
+    $geoip_precision precision;
+    $geoip_lat       location latitude;
+    $geoip_lon       location longitude;
+    $geoip_radius    location accuracy_radius;
     $geoip_isp       isp;
     $geoip_asn       autonomous_system_number;
     $geoip_asn_org   autonomous_system_organization;
@@ -179,6 +223,8 @@ map "$geoip_city|$geoip_asn" $block_city_asn {
 cmd/builder/        入口（构建 + -lookup 查询）及端到端测试
 internal/config     配置加载与校验
 internal/source     上游城市源文件解析与大陆筛选
+internal/geo        AreaCity 行政区解析：名称 → adcode、WGS-84 中心点、等面积半径；简称规范化、省市一致性检查、ISO 3166-2
+internal/qqwry      纯真 qqwry.dat 解析（GBK、重定向）
 internal/asn        GeoLite2-ASN 读取、CIDR/覆盖/ASN 名称列表解析、修正层叠加（Overlay）
 internal/merge      网段交集、拆分、空缺处理、覆盖率统计
 internal/writer     MMDB 写入（临时文件 + 原子替换）
@@ -189,5 +235,7 @@ internal/testutil   测试用合成 ASN MMDB
 ## 许可
 
 GeoLite2（MaxMind）与 GeoCN 的数据许可需分别核对；DB-IP ASN Lite 为 CC BY 4.0，分发时需署名
-“IP Geolocation by DB-IP”。公开分发生成的 MMDB 前，请确认各数据源对衍生数据、
+“IP Geolocation by DB-IP”。AreaCity（xiangyuecn/AreaCity-JsSpider-StatsGov）为 MIT 许可，
+其坐标原为 GCJ-02，写入 MMDB 前已转换为 WGS-84。纯真 IP 数据库（cz88.net）免费使用，但没有明确的开源许可，
+再分发及衍生数据的条款以纯真官网为准；公开发布 MMDB 前请自行确认，或将 `geo.qqwry` 设为 `""` 关闭。公开分发生成的 MMDB 前，请确认各数据源对衍生数据、
 再分发和署名的要求。

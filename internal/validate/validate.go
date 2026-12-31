@@ -21,14 +21,16 @@ type LookupRecord struct {
 		Names   map[string]string `maxminddb:"names" json:"names,omitempty"`
 	} `maxminddb:"country" json:"country"`
 	Subdivisions []struct {
-		Names map[string]string `maxminddb:"names" json:"names"`
+		ISOCode string            `maxminddb:"iso_code" json:"iso_code,omitempty"`
+		Names   map[string]string `maxminddb:"names" json:"names"`
 	} `maxminddb:"subdivisions" json:"subdivisions,omitempty"`
 	City *struct {
 		Names map[string]string `maxminddb:"names" json:"names"`
 	} `maxminddb:"city" json:"city,omitempty"`
-	District string `maxminddb:"district" json:"district,omitempty"`
-	Adcode   uint32 `maxminddb:"adcode" json:"adcode,omitempty"`
-	Location *struct {
+	District  string `maxminddb:"district" json:"district,omitempty"`
+	Adcode    uint32 `maxminddb:"adcode" json:"adcode,omitempty"`
+	Precision string `maxminddb:"precision" json:"precision,omitempty"`
+	Location  *struct {
 		Latitude       float64 `maxminddb:"latitude" json:"latitude"`
 		Longitude      float64 `maxminddb:"longitude" json:"longitude"`
 		AccuracyRadius uint16  `maxminddb:"accuracy_radius" json:"accuracy_radius,omitempty"`
@@ -44,6 +46,14 @@ func (r LookupRecord) Province() string {
 		return ""
 	}
 	return r.Subdivisions[0].Names["zh-CN"]
+}
+
+// SubdivisionISOCode returns subdivisions[0].iso_code ("GD").
+func (r LookupRecord) SubdivisionISOCode() string {
+	if len(r.Subdivisions) == 0 {
+		return ""
+	}
+	return r.Subdivisions[0].ISOCode
 }
 
 func (r LookupRecord) CityName() string {
@@ -166,8 +176,12 @@ func expectRecord(db *maxminddb.Reader, ip netip.Addr, want merge.Record, cc str
 	cmp("asn_org", got.ASNOrg, want.ASNOrg)
 	if gaz != nil {
 		var wantGeo geo.Area
-		if a, ok := gaz.Lookup(want.Province, want.City, want.District); ok {
-			wantGeo = a
+		wantPrecision, wantISO := "", ""
+		if a, ok := gaz.Locate(want.Province, want.City, want.District, want.Wide); ok {
+			wantGeo, wantPrecision = a, a.Level.String()
+			if sd, ok := geo.SubdivisionOf(a.Adcode); ok {
+				wantISO = sd.ISOCode
+			}
 		}
 		var gotGeo geo.Area
 		if l := got.Location; l != nil {
@@ -177,6 +191,8 @@ func expectRecord(db *maxminddb.Reader, ip netip.Addr, want merge.Record, cc str
 		if gotGeo != wantGeo {
 			diffs = append(diffs, fmt.Sprintf("geo=%+v want %+v", gotGeo, wantGeo))
 		}
+		cmp("precision", got.Precision, wantPrecision)
+		cmp("subdivision_iso_code", got.SubdivisionISOCode(), wantISO)
 	}
 	if len(diffs) > 0 {
 		return fmt.Errorf("lookup %s: %v", ip, diffs)
@@ -215,6 +231,8 @@ func runCheck(db *maxminddb.Reader, ch config.Check, cc string) error {
 	cmp("isp", got.ISP, ch.ISP)
 	cmp("cloud", got.Cloud, ch.Cloud)
 	cmp("asn_org", got.ASNOrg, ch.ASNOrg)
+	cmp("precision", got.Precision, ch.Precision)
+	cmp("subdivision_iso_code", got.SubdivisionISOCode(), ch.SubdivisionISOCode)
 	if ch.Adcode != 0 && got.Adcode != ch.Adcode {
 		diffs = append(diffs, fmt.Sprintf("adcode=%d want %d", got.Adcode, ch.Adcode))
 	}
