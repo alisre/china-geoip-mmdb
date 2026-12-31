@@ -38,6 +38,9 @@ type Geo struct {
 	// on province (and city, if set) it fills a missing city/district.
 	// Requires Areas, which normalizes its abbreviated names.
 	QQWry string `yaml:"qqwry"`
+	// QQWryPriority makes QQWry win where it conflicts with the city source
+	// (province, city or district); otherwise it only fills missing levels.
+	QQWryPriority bool `yaml:"qqwry_priority"`
 	// WidePrefixIPv4/IPv6: ranges with more addresses than a /N widen a
 	// city/district accuracy_radius to the province's. 0 disables.
 	WidePrefixIPv4 int `yaml:"wide_prefix_ipv4"`

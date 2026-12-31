@@ -128,8 +128,9 @@ func run(cfgPath string) error {
 		}
 		if places != nil {
 			var rs merge.RefineStats
-			out4, rs = merge.Refine(out4, places)
-			slog.Info("qqwry refined", "family", "ipv4", "pieces", rs.Pieces, "output_ranges", len(out4),
+			out4, rs = merge.Refine(out4, places, merge.RefineOptions{Prefer: cfg.Geo.QQWryPriority, CityFromProvince: cfg.Filter.CityFromProvince})
+			slog.Info("qqwry refined", "family", "ipv4", "priority", cfg.Geo.QQWryPriority, "pieces", rs.Pieces, "output_ranges", len(out4),
+				"overridden_addrs", rs.Overridden.String(),
 				"addrs_to_city", rs.ToCity.String(), "addrs_to_district", rs.ToDistrict.String(),
 				"agree_addrs", rs.Agree.String(), "conflict_addrs", rs.Conflict.String(), "unknown_addrs", rs.Unknown.String())
 		}

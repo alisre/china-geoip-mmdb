@@ -65,8 +65,12 @@ geo:
   areas: ./data/ok_geo.csv.7z
   # 纯真 qqwry.dat (metowolf/qqwry.dat, IPv4 only). Fills a missing city /
   # district where it agrees with the city source on province (and city, if
-  # set); never overrides existing names. "" disables it.
+  # set). "" disables it.
   qqwry: ./data/qqwry.dat
+  # true: qqwry wins where it conflicts with the city source (province, city or
+  # district), e.g. 27.189.0.0/16 北京市 -> 河北省廊坊市. Levels qqwry lacks are
+  # still kept from the city source when compatible. false: fill only.
+  qqwry_priority: true
   # Ranges larger than these prefixes (mobile/CGNAT pools, ISP-wide blocks)
   # report the province's accuracy_radius even when matched to a city/district.
   wide_prefix_ipv4: 16

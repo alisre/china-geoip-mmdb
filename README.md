@@ -153,8 +153,11 @@ start_ip|end_ip|洲|国家|省份|城市|区县|ISP|net
 
 - **纯真 qqwry（`geo.qqwry`，仅 IPv4）**：把城市网段按纯真库的网段边界拆分，纯真库的「中国–广东–深圳–南山区」
   先经 AreaCity 规范成全称（`广东省|深圳市|南山区`，直辖市区县如 `重庆市|重庆城区|渝中区`）。
-  只在 **省份一致**（上游有城市时还要求城市一致）时补齐上游缺失的城市/区县，**从不改写已有值**；
-  省份或区县冲突时保留上游。日志 `qqwry refined` 输出补到城市/区县的地址数以及一致/冲突/未知的地址数。
+  省份一致（上游有城市时还要求城市一致）时补齐上游缺失的城市/区县。
+  `geo.qqwry_priority: true`（默认配置）时 **纯真优先**：省、市或区县与上游冲突时改用纯真的结果
+  （如 `27.189.164.235` 上游为北京市，纯真为河北省廊坊市，输出河北省廊坊市）；纯真没有的层级，
+  在不冲突时仍保留上游的值。直辖市的泛称（纯真「重庆–重庆」）不视为冲突。设为 `false` 时只补不改。
+  日志 `qqwry refined` 输出补到城市/区县、被纯真覆盖（`overridden_addrs`）以及一致/冲突/未知的地址数。
   纯真库的 ISP/机构字段（如学校、网吧）目前不使用。
 - **按 ASN 推断省份（`geo.asn_province`）**：上游 IPv6 有大量只有国家、没有省份的网段（如 `240e::` 电信大段）。
   用已定位的网段统计每个 ASN 的省份分布，某 ASN 在每个地址族中都有 ≥ `min_share`（默认 95%）的地址
@@ -185,7 +188,7 @@ start_ip|end_ip|洲|国家|省份|城市|区县|ISP|net
 - `build.preserve_city_without_asn: true`：保留无 ASN 的城市网段。
 - `validate.min_ipv4_ranges` / `min_ipv6_ranges`：CI 质量门槛，记录数异常下降时终止。
 - `geo.areas`：AreaCity `ok_geo.csv` 或 `ok_geo.csv.7z`（直接读取压缩包），设为 `""` 关闭 `adcode`/`location` 等字段。
-- `geo.qqwry`：纯真 `qqwry.dat`，需要同时配置 `geo.areas`；设为 `""` 关闭。
+- `geo.qqwry`：纯真 `qqwry.dat`，需要同时配置 `geo.areas`；设为 `""` 关闭。`geo.qqwry_priority`：冲突时是否以纯真为准。
 - `geo.wide_prefix_ipv4` / `wide_prefix_ipv6`、`geo.asn_province`：见「定位补全」，设为 0 关闭。
 - `validate.checks`：已知 IP 回归用例，`absent: true` 表示该 IP 不应存在（例如境外、港澳台 IP）；
   可比较 `province`/`city`/`district`/`isp`/`cloud`/`asn`/`asn_org`/`adcode`/`precision`/`subdivision_iso_code`，留空的字段不比较。
